@@ -10,7 +10,7 @@ import numpy as np, torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from justplay.dataset import load_split
 from justplay.models import Transcriber
-from justplay.evaluate import decode, drop_short, frame_f1, note_f1
+from justplay.evaluate import decode, frame_f1, note_f1
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--cache", default="cache")
@@ -49,7 +49,7 @@ def probs(model, mu, sd, spec, name, seg=3000):
 def score(P, pieces, thr, othr):
     ff, nf = [], []
     for (fp, op), p in zip(P, pieces):
-        roll = drop_short(decode(fp, op, thr, othr))
+        roll = decode(fp, op, thr, othr)
         ff.append(frame_f1(roll.astype(bool), p["roll"].astype(bool)))
         nf.append(note_f1(roll, p["notes"]))
     return float(np.mean(ff)), float(np.mean(nf))
