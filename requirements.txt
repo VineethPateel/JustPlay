@@ -9,3 +9,4 @@ tqdm
 # torch: install separately for your GPU, e.g. RTX 50-series:
 #   python -m pip install torch --index-url https://download.pytorch.org/whl/cu128
 sounddevice
+imageio-ffmpeg

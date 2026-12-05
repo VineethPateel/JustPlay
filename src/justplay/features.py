@@ -26,8 +26,24 @@ def log_mel(audio: np.ndarray) -> np.ndarray:
 
 
 def load_audio(path: str) -> np.ndarray:
-    audio, _ = librosa.load(path, sr=SR, mono=True)
-    return audio
+    """Load any audio file as 16 kHz mono. Formats libsndfile can't read (m4a, aac,
+    some mp4) are converted with a bundled ffmpeg first."""
+    try:
+        audio, _ = librosa.load(path, sr=SR, mono=True)
+        return audio
+    except Exception:
+        import os, subprocess, tempfile
+        import imageio_ffmpeg
+        tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+        tmp.close()
+        try:
+            subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-i", path,
+                            "-ac", "1", "-ar", str(SR), tmp.name],
+                           check=True, capture_output=True)
+            audio, _ = librosa.load(tmp.name, sr=SR, mono=True)
+        finally:
+            os.unlink(tmp.name)
+        return audio
 
 
 def midi_to_notes(path: str) -> np.ndarray:
