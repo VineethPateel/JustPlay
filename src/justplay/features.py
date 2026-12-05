@@ -48,3 +48,13 @@ def notes_to_roll(notes: np.ndarray, n_frames: int) -> np.ndarray:
         b = max(int(round(offset / FRAME_SEC)), a + 1)
         roll[a:min(b, n_frames), int(pitch) - LOWEST_PITCH] = 1
     return roll
+
+
+def notes_to_onset_roll(notes: np.ndarray, n_frames: int) -> np.ndarray:
+    """Notes -> (frames, 88) uint8 matrix; 1 only on the frame where a key is pressed."""
+    roll = np.zeros((n_frames, N_KEYS), dtype=np.uint8)
+    for onset, _, pitch in notes:
+        a = int(round(onset / FRAME_SEC))
+        if a < n_frames:
+            roll[a, int(pitch) - LOWEST_PITCH] = 1
+    return roll

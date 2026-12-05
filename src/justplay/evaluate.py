@@ -37,3 +37,33 @@ def note_f1(pred_roll: np.ndarray, notes: np.ndarray) -> float:
     _, _, f, _ = mir_eval.transcription.precision_recall_f1_overlap(
         ref_i, ref_p, est_i, est_p, offset_ratio=None)
     return float(f)
+
+
+def decode(frame_p: np.ndarray, onset_p: np.ndarray = None, thr=0.5, onset_thr=0.5):
+    """Probabilities -> binary roll.
+
+    Frame-only models: threshold the frame probabilities.
+    With an onset head: also split a held note wherever a new onset is detected
+    (repeated notes), and drop sounding segments that never had an onset nearby.
+    """
+    roll = (frame_p > thr).astype(np.uint8)
+    if onset_p is None:
+        return roll
+    onsets = onset_p > onset_thr
+    out = np.zeros_like(roll)
+    for k in range(roll.shape[1]):
+        col = roll[:, k]
+        starts = np.where(np.diff(np.concatenate([[0], col])) == 1)[0]
+        ends = np.where(np.diff(np.concatenate([col, [0]])) == -1)[0] + 1
+        on_t = np.where(onsets[:, k])[0]
+        # a segment is kept only if there is an onset within 2 frames of its start
+        # or inside it; split points are those onsets
+        for s, e in zip(starts, ends):
+            inside = on_t[(on_t >= s - 2) & (on_t < e)]
+            if len(inside) == 0:
+                continue
+            cuts = [max(inside[0], s)] + [t for t in inside[1:] if t > s]
+            cuts = sorted(set(cuts)) + [e]
+            for a, b in zip(cuts[:-1], cuts[1:]):
+                out[a:max(b - 1, a + 1), k] = 1   # leave a 1-frame gap so notes separate
+    return out
