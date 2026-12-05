@@ -10,11 +10,11 @@ import numpy as np, torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from justplay.dataset import load_split
 from justplay.models import Transcriber
-from justplay.evaluate import decode, frame_f1, note_f1
+from justplay.evaluate import decode, drop_short, frame_f1, note_f1
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--cache", default="cache")
-ap.add_argument("--val-pieces", type=int, default=None)
+ap.add_argument("--val-pieces", type=int, default=20, help="validation pieces used for tuning (20 matches training)")
 ap.add_argument("--no-tune", action="store_true")
 args = ap.parse_args()
 dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -36,7 +36,7 @@ def load(name):
 def probs(model, mu, sd, spec, name, seg=3000):
     x = torch.tensor((spec - mu) / sd, dtype=torch.float32, device=dev)
     if name == "logreg":
-        return torch.sigmoid(model(x)).cpu().numpy(), None
+        return torch.sigmoid(model(x)).cpu().numpy().astype(np.float32), None
     fr, on = [], []
     for i in range(0, len(x), seg):
         out = model(x[i:i + seg].unsqueeze(0))
@@ -49,7 +49,7 @@ def probs(model, mu, sd, spec, name, seg=3000):
 def score(P, pieces, thr, othr):
     ff, nf = [], []
     for (fp, op), p in zip(P, pieces):
-        roll = decode(fp, op, thr, othr)
+        roll = drop_short(decode(fp, op, thr, othr))
         ff.append(frame_f1(roll.astype(bool), p["roll"].astype(bool)))
         nf.append(note_f1(roll, p["notes"]))
     return float(np.mean(ff)), float(np.mean(nf))
@@ -61,12 +61,14 @@ for name, label in [("logreg", "Logistic regression"), ("cnn", "CNN"),
     if not Path(f"checkpoints/{name}.pt").exists():
         print(f"skipping {name}: no checkpoint"); continue
     model, mu, sd = load(name)
+    print(f"{label}: predicting...", flush=True)
     Pv = [probs(model, mu, sd, p["spec"], name) for p in val]
     Pt = [probs(model, mu, sd, p["spec"], name) for p in test]
     thr, othr = 0.5, 0.5
     if not args.no_tune:
         grid = [0.3, 0.4, 0.5, 0.6, 0.7]
-        combos = itertools.product(grid, grid if name == "onset" else [0.5])
+        combos = itertools.product(grid, [0.4, 0.5, 0.6] if name == "onset" else [0.5])
+        print(f"{label}: tuning thresholds...", flush=True)
         best = max(combos, key=lambda c: score(Pv, val, *c)[1])
         thr, othr = best
     vf, vn = score(Pv, val, thr, othr)

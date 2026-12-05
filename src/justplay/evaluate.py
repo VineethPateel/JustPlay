@@ -34,6 +34,8 @@ def note_f1(pred_roll: np.ndarray, notes: np.ndarray) -> float:
     est_i, est_p = roll_to_notes(pred_roll)
     if len(est_i) == 0 or len(ref_i) == 0:
         return 0.0
+    if len(est_i) * len(ref_i) > 3e8:   # mir_eval builds a ref x est table; avoid memory blowup
+        return 0.0
     _, _, f, _ = mir_eval.transcription.precision_recall_f1_overlap(
         ref_i, ref_p, est_i, est_p, offset_ratio=None)
     return float(f)
@@ -66,4 +68,16 @@ def decode(frame_p: np.ndarray, onset_p: np.ndarray = None, thr=0.5, onset_thr=0
             cuts = sorted(set(cuts)) + [e]
             for a, b in zip(cuts[:-1], cuts[1:]):
                 out[a:max(b - 1, a + 1), k] = 1   # leave a 1-frame gap so notes separate
+    return out
+
+
+def drop_short(roll: np.ndarray, min_frames: int = 3) -> np.ndarray:
+    """Remove sounding runs shorter than min_frames (frame-level flicker, not real notes)."""
+    out = roll.copy()
+    for k in range(roll.shape[1]):
+        col = np.concatenate([[0], roll[:, k], [0]])
+        d = np.diff(col)
+        for s_, e_ in zip(np.where(d == 1)[0], np.where(d == -1)[0]):
+            if e_ - s_ < min_frames:
+                out[s_:e_, k] = 0
     return out
