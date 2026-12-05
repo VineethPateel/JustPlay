@@ -14,6 +14,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--cache", default="cache")
 ap.add_argument("--epochs", type=int, default=10)
 ap.add_argument("--batch", type=int, default=4096)
+ap.add_argument("--stride", type=int, default=4, help="use every Nth frame (keeps RAM small)")
 ap.add_argument("--max-pieces", type=int, default=None, help="small slice for quick tests")
 args = ap.parse_args()
 
@@ -21,7 +22,8 @@ dev = "cuda" if torch.cuda.is_available() else "cpu"
 train = load_split(Path(args.cache) / "train", args.max_pieces)
 val = load_split(Path(args.cache) / "validation", args.max_pieces)
 
-X = np.concatenate([p["spec"] for p in train]); Y = np.concatenate([p["roll"] for p in train])
+X = np.concatenate([np.asarray(p["spec"][::args.stride], dtype=np.float32) for p in train])
+Y = np.concatenate([np.asarray(p["roll"][::args.stride]) for p in train])
 mu, sd = X.mean(0), X.std(0) + 1e-6          # normalize using train stats only
 Xt = torch.tensor((X - mu) / sd); Yt = torch.tensor(Y, dtype=torch.float32)
 
@@ -31,7 +33,7 @@ loss_fn = torch.nn.BCEWithLogitsLoss()
 
 def predict(spec):
     with torch.no_grad():
-        x = torch.tensor((spec - mu) / sd).to(dev)
+        x = torch.tensor((np.asarray(spec, dtype=np.float32) - mu) / sd).to(dev)
         return torch.sigmoid(model(x)).cpu().numpy()
 
 best_ff, best_state = -1, None

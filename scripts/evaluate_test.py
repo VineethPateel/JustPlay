@@ -15,6 +15,7 @@ from justplay.evaluate import decode, frame_f1, note_f1
 ap = argparse.ArgumentParser()
 ap.add_argument("--cache", default="cache")
 ap.add_argument("--val-pieces", type=int, default=20, help="validation pieces used for tuning (20 matches training)")
+ap.add_argument("--tag", default="", help="checkpoint suffix, e.g. _big")
 ap.add_argument("--no-tune", action="store_true")
 args = ap.parse_args()
 dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -27,14 +28,15 @@ def load(name):
     if name == "logreg":
         m = torch.nn.Linear(ck["mu"].shape[0], 88)
     else:
-        m = Transcriber(ck["kind"])
+        m = Transcriber(ck["kind"], width=ck.get("width", 16))
     m.load_state_dict(ck["model"]); m.to(dev).eval()
     return m, ck["mu"], ck["sd"]
 
 
 @torch.no_grad()
 def probs(model, mu, sd, spec, name, seg=3000):
-    x = torch.tensor((spec - mu) / sd, dtype=torch.float32, device=dev)
+    name = "logreg" if name.startswith("logreg") else name
+    x = torch.tensor((np.asarray(spec, dtype=np.float32) - mu) / sd, dtype=torch.float32, device=dev)
     if name == "logreg":
         return torch.sigmoid(model(x)).cpu().numpy().astype(np.float32), None
     fr, on = [], []
@@ -58,9 +60,10 @@ def score(P, pieces, thr, othr):
 rows = []
 for name, label in [("logreg", "Logistic regression"), ("cnn", "CNN"),
                     ("crnn", "CNN + GRU"), ("onset", "CNN + GRU + onset head")]:
-    if not Path(f"checkpoints/{name}.pt").exists():
-        print(f"skipping {name}: no checkpoint"); continue
-    model, mu, sd = load(name)
+    ckname = name if name == "logreg" else name + args.tag
+    if not Path(f"checkpoints/{ckname}.pt").exists():
+        print(f"skipping {ckname}: no checkpoint"); continue
+    model, mu, sd = load(ckname)
     print(f"{label}: predicting...", flush=True)
     Pv = [probs(model, mu, sd, p["spec"], name) for p in val]
     Pt = [probs(model, mu, sd, p["spec"], name) for p in test]
