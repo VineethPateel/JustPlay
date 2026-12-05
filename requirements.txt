@@ -1,0 +1,10 @@
+numpy
+scipy
+librosa
+pretty_midi
+mir_eval
+soundfile
+requests
+tqdm
+# torch: install separately for your GPU, e.g. RTX 50-series:
+#   python -m pip install torch --index-url https://download.pytorch.org/whl/cu128
