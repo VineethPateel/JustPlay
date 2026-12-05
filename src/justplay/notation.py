@@ -14,7 +14,7 @@ unless --offset says where beat 1 is, tuplets are not detected.
 from collections import defaultdict
 import numpy as np
 import pretty_midi
-from music21 import stream, note, chord, meter, key, tempo, clef, pitch
+from music21 import stream, note, chord, meter, key, tempo, clef, pitch, metadata
 
 
 def load_notes(midi_path):
@@ -61,7 +61,7 @@ def spell(midi_pitch, k):
     return p
 
 
-def build_score(hands, bpm, grid=4, time_sig="4/4", key_name=None):
+def build_score(hands, bpm, grid=4, time_sig="4/4", key_name=None, title="Transcription"):
     # key: given, or analysed from all notes
     allp = [p for h in hands.values() for _, _, ps in h for p in ps]
     if key_name:
@@ -72,6 +72,8 @@ def build_score(hands, bpm, grid=4, time_sig="4/4", key_name=None):
             tmp.append(note.Note(p))
         k = tmp.analyze("key")
     sc = stream.Score()
+    sc.metadata = metadata.Metadata(title=title)
+    sc.metadata.composer = " "
     for name, clef_ in (("rh", clef.TrebleClef()), ("lh", clef.BassClef())):
         part = stream.Part()
         part.insert(0, clef_)
@@ -83,6 +85,23 @@ def build_score(hands, bpm, grid=4, time_sig="4/4", key_name=None):
             el = note.Note(ps[0]) if len(ps) == 1 else chord.Chord(ps)
             el.quarterLength = du / grid
             part.insert(su / grid, el)
-        part.makeNotation(inPlace=True)          # measures, rests, ties across barlines
+        part.makeRests(fillGaps=True, inPlace=True, hideRests=False)   # visible rests (music21 hides them by default)
+        part.makeNotation(inPlace=True)          # measures, ties across barlines
         sc.insert(0, part)
     return sc, k
+
+
+def render_svg(musicxml_path, svg_path):
+    """Render MusicXML to an SVG you can open in a browser (needs `pip install verovio`)."""
+    import verovio
+    tk = verovio.toolkit()
+    tk.setOptions({"pageWidth": 2000, "pageHeight": 2800, "scale": 50,
+                   "adjustPageHeight": True, "header": "auto"})
+    tk.loadFile(musicxml_path)
+    pages = tk.getPageCount()
+    paths = []
+    for i in range(1, pages + 1):
+        path = svg_path if pages == 1 else svg_path.replace(".svg", f"_{i}.svg")
+        open(path, "w", encoding="utf-8").write(tk.renderToSVG(i))
+        paths.append(path)
+    return paths

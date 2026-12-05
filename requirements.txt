@@ -11,3 +11,4 @@ tqdm
 sounddevice
 imageio-ffmpeg
 music21
+verovio
