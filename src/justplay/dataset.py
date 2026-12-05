@@ -17,14 +17,31 @@ def find_pairs(split_dir: Path):
     return pairs
 
 
-def build_cache(split_dir: Path, out_dir: Path):
-    """Write one .npz (spec, roll, notes) per piece into out_dir."""
+def find_pairs_csv(root: Path, csv_name="subset.csv"):
+    """Layout: root/audio/**.wav, root/midi/**.mid(i), root/subset.csv with a
+    'split' column and audio_filename / midi_filename columns (MAESTRO format).
+    Files are matched by name stem, so subfolders don't matter.
+    Returns {split: [(wav, mid), ...]}."""
+    import csv
+    root = Path(root)
+    audio = {p.stem: p for p in (root / "audio").rglob("*.wav")}
+    midi = {p.stem: p for ext in ("*.mid", "*.midi") for p in (root / "midi").rglob(ext)}
+    out = {}
+    with open(root / csv_name, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            stem = Path(row.get("audio_filename") or row["midi_filename"]).stem
+            if stem in audio and stem in midi:
+                out.setdefault(row["split"], []).append((audio[stem], midi[stem]))
+    return out
+
+
+def build_cache(pairs, out_dir: Path, name="split"):
+    """Write one .npz (spec, roll, notes) per (wav, mid) pair into out_dir."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    pairs = find_pairs(split_dir)
     if not pairs:
-        raise SystemExit(f"No wav+mid pairs found under {split_dir}")
-    for wav, mid in tqdm(pairs, desc=f"{Path(split_dir).name}"):
+        raise SystemExit(f"No wav+mid pairs found for {name}")
+    for wav, mid in tqdm(pairs, desc=name):
         out = out_dir / (wav.stem + ".npz")
         if out.exists():
             continue
