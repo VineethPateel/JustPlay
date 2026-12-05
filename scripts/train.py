@@ -77,6 +77,9 @@ def evaluate():
     return np.mean(ff), np.mean(nf)
 
 Path("checkpoints").mkdir(exist_ok=True)
+Path("logs").mkdir(exist_ok=True)
+log_path = Path("logs") / f"{args.model}.csv"
+log_path.write_text("epoch,loss,val_frame_f1,val_note_f1,seconds\n")
 best = -1
 for ep in range(args.epochs):
     model.train(); t0 = time.time(); total = 0.0
@@ -93,6 +96,8 @@ for ep in range(args.epochs):
     ff, nf = evaluate()
     print(f"epoch {ep+1}: loss {total/args.steps_per_epoch:.4f}  val frame F1 {ff:.3f}  "
           f"note F1 {nf:.3f}  ({time.time()-t0:.0f}s)")
+    with open(log_path, "a") as f:
+        f.write(f"{ep+1},{total/args.steps_per_epoch:.5f},{ff:.4f},{nf:.4f},{time.time()-t0:.0f}\n")
     if nf > best:
         best = nf
         torch.save({"model": model.state_dict(), "kind": args.model, "mu": mu, "sd": sd},
