@@ -1,0 +1,82 @@
+"""Score every saved model on the validation and test splits and write results.md.
+
+Thresholds are tuned on validation ONLY, then applied unchanged to test.
+Run after training:  python scripts/evaluate_test.py
+Options: --val-pieces N (default 50 = all), --no-tune to use 0.5 everywhere.
+"""
+import argparse, itertools, sys
+from pathlib import Path
+import numpy as np, torch
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from justplay.dataset import load_split
+from justplay.models import Transcriber
+from justplay.evaluate import decode, frame_f1, note_f1
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--cache", default="cache")
+ap.add_argument("--val-pieces", type=int, default=None)
+ap.add_argument("--no-tune", action="store_true")
+args = ap.parse_args()
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+val = load_split(Path(args.cache) / "validation", args.val_pieces)
+test = load_split(Path(args.cache) / "test")
+
+
+def load(name):
+    ck = torch.load(f"checkpoints/{name}.pt", map_location=dev, weights_only=False)
+    if name == "logreg":
+        m = torch.nn.Linear(ck["mu"].shape[0], 88)
+    else:
+        m = Transcriber(ck["kind"])
+    m.load_state_dict(ck["model"]); m.to(dev).eval()
+    return m, ck["mu"], ck["sd"]
+
+
+@torch.no_grad()
+def probs(model, mu, sd, spec, name, seg=3000):
+    x = torch.tensor((spec - mu) / sd, dtype=torch.float32, device=dev)
+    if name == "logreg":
+        return torch.sigmoid(model(x)).cpu().numpy(), None
+    fr, on = [], []
+    for i in range(0, len(x), seg):
+        out = model(x[i:i + seg].unsqueeze(0))
+        fr.append(torch.sigmoid(out["frame"][0]).cpu().numpy())
+        if "onset" in out:
+            on.append(torch.sigmoid(out["onset"][0]).cpu().numpy())
+    return np.concatenate(fr), (np.concatenate(on) if on else None)
+
+
+def score(P, pieces, thr, othr):
+    ff, nf = [], []
+    for (fp, op), p in zip(P, pieces):
+        roll = decode(fp, op, thr, othr)
+        ff.append(frame_f1(roll.astype(bool), p["roll"].astype(bool)))
+        nf.append(note_f1(roll, p["notes"]))
+    return float(np.mean(ff)), float(np.mean(nf))
+
+
+rows = []
+for name, label in [("logreg", "Logistic regression"), ("cnn", "CNN"),
+                    ("crnn", "CNN + GRU"), ("onset", "CNN + GRU + onset head")]:
+    if not Path(f"checkpoints/{name}.pt").exists():
+        print(f"skipping {name}: no checkpoint"); continue
+    model, mu, sd = load(name)
+    Pv = [probs(model, mu, sd, p["spec"], name) for p in val]
+    Pt = [probs(model, mu, sd, p["spec"], name) for p in test]
+    thr, othr = 0.5, 0.5
+    if not args.no_tune:
+        grid = [0.3, 0.4, 0.5, 0.6, 0.7]
+        combos = itertools.product(grid, grid if name == "onset" else [0.5])
+        best = max(combos, key=lambda c: score(Pv, val, *c)[1])
+        thr, othr = best
+    vf, vn = score(Pv, val, thr, othr)
+    tf, tn = score(Pt, test, thr, othr)
+    print(f"{label}: thr={thr} onset_thr={othr}  val note F1 {vn:.3f}  TEST frame F1 {tf:.3f}  note F1 {tn:.3f}")
+    rows.append((label, thr, othr, vf, vn, tf, tn))
+
+lines = ["| Model | Frame thr | Onset thr | Val frame F1 | Val note F1 | Test frame F1 | Test note F1 |",
+         "|---|---|---|---|---|---|---|"]
+lines += [f"| {l} | {a} | {b if l.endswith('head') else '-'} | {c:.3f} | {d:.3f} | {e:.3f} | {f:.3f} |"
+          for l, a, b, c, d, e, f in rows]
+Path("results.md").write_text("\n".join(lines) + "\n")
+print("\n".join(lines))

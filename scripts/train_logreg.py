@@ -34,6 +34,7 @@ def predict(spec):
         x = torch.tensor((spec - mu) / sd).to(dev)
         return torch.sigmoid(model(x)).cpu().numpy()
 
+best_ff, best_state = -1, None
 for ep in range(args.epochs):
     perm = torch.randperm(len(Xt))
     total = 0.0
@@ -44,6 +45,12 @@ for ep in range(args.epochs):
         total += loss.item() * len(idx)
     ff = np.mean([frame_f1(predict(p["spec"]) > 0.5, p["roll"].astype(bool)) for p in val])
     print(f"epoch {ep+1}: train loss {total/len(perm):.4f}  val frame F1 {ff:.3f}")
+    if ff > best_ff:   # keep the best epoch (the baseline overfits after epoch 1)
+        best_ff = ff
+        best_state = {k: v.clone() for k, v in model.state_dict().items()}
 
+model.load_state_dict(best_state)
+Path("checkpoints").mkdir(exist_ok=True)
+torch.save({"model": model.state_dict(), "mu": mu, "sd": sd}, "checkpoints/logreg.pt")
 nf = np.mean([note_f1((predict(p["spec"]) > 0.5).astype(np.uint8), p["notes"]) for p in val])
-print(f"validation note-level F1 (onset, 50 ms): {nf:.3f}")
+print(f"best epoch val frame F1 {best_ff:.3f}; validation note-level F1 (onset, 50 ms): {nf:.3f}")
