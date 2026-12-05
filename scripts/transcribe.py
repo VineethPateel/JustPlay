@@ -10,7 +10,7 @@ import numpy as np, torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from justplay import features as F
 from justplay.models import Transcriber
-from justplay.evaluate import decode
+from justplay.evaluate import decode, drop_short
 from justplay.midi_out import roll_to_midi
 
 ap = argparse.ArgumentParser()
@@ -19,6 +19,7 @@ ap.add_argument("--model", choices=["cnn", "crnn", "onset"], default="onset")
 ap.add_argument("--out", default=None)
 ap.add_argument("--thr", type=float, default=0.5, help="frame threshold (use the tuned value from evaluate_test.py)")
 ap.add_argument("--onset-thr", type=float, default=0.5)
+ap.add_argument("--min-frames", type=int, default=3, help="drop notes shorter than this many 32 ms frames (removes ghost re-triggers); 1 = keep all")
 ap.add_argument("--no-normalize", action="store_true", help="skip peak-normalizing the loudness")
 args = ap.parse_args()
 
@@ -40,6 +41,7 @@ with torch.no_grad():
         if "onset" in out:
             on.append(torch.sigmoid(out["onset"][0]).cpu().numpy())
 roll = decode(np.concatenate(fr), np.concatenate(on) if on else None, args.thr, args.onset_thr)
+roll = drop_short(roll, args.min_frames)
 
 out = args.out or str(Path(args.audio).with_suffix(".mid"))
 n = roll_to_midi(roll, out)
