@@ -19,7 +19,7 @@ ap.add_argument("--model", choices=["cnn", "crnn", "onset"], default="onset")
 ap.add_argument("--out", default=None)
 ap.add_argument("--thr", type=float, default=0.5, help="frame threshold (use the tuned value from evaluate_test.py)")
 ap.add_argument("--onset-thr", type=float, default=0.5)
-ap.add_argument("--min-frames", type=int, default=3, help="drop notes shorter than this many 32 ms frames (removes ghost re-triggers); 1 = keep all")
+ap.add_argument("--min-frames", type=int, default=2, help="drop notes shorter than this many 32 ms frames (removes 1-frame ghost re-triggers but keeps fast trills); 1 = keep all")
 ap.add_argument("--no-normalize", action="store_true", help="skip peak-normalizing the loudness")
 args = ap.parse_args()
 
