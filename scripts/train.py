@@ -23,6 +23,9 @@ ap.add_argument("--steps-per-epoch", type=int, default=500)
 ap.add_argument("--batch", type=int, default=16)
 ap.add_argument("--chunk", type=int, default=200, help="frames per training example (200 = 6.4 s)")
 ap.add_argument("--lr", type=float, default=1e-3)
+ap.add_argument("--width", type=int, default=16, help="conv channels (16 = original; 32 = ~4x the compute)")
+ap.add_argument("--aug", action="store_true", help="random loudness augmentation")
+ap.add_argument("--tag", default="", help="suffix for checkpoint/log names, e.g. _big")
 ap.add_argument("--max-pieces", type=int, default=None)
 ap.add_argument("--val-pieces", type=int, default=20)
 args = ap.parse_args()
@@ -33,9 +36,13 @@ val = load_split(Path(args.cache) / "validation", args.val_pieces)
 for p in train:
     p["onset"] = notes_to_onset_roll(p["notes"], len(p["spec"]))
 
-allspec = np.concatenate([p["spec"] for p in train])
-mu, sd = allspec.mean(0), allspec.std(0) + 1e-6   # train-only normalization
-del allspec
+# train-only normalization stats, streamed piece by piece (every 4th frame is plenty)
+n, s1, s2 = 0, np.zeros(229), np.zeros(229)
+for p in train:
+    x = np.asarray(p["spec"][::4], dtype=np.float64)
+    n += len(x); s1 += x.sum(0); s2 += (x ** 2).sum(0)
+mu = (s1 / n).astype(np.float32)
+sd = (np.sqrt(s2 / n - (s1 / n) ** 2) + 1e-6).astype(np.float32)
 lengths = np.array([len(p["spec"]) for p in train], dtype=float)
 
 def batch():
@@ -44,12 +51,16 @@ def batch():
         p = train[i]
         s = np.random.randint(0, max(len(p["spec"]) - args.chunk, 1))
         sl = slice(s, s + args.chunk)
-        xs.append((p["spec"][sl] - mu) / sd); fs.append(p["roll"][sl]); os_.append(p["onset"][sl])
+        x = np.asarray(p["spec"][sl], dtype=np.float32)
+        if args.aug:
+            x = x + np.random.uniform(-1.0, 1.0)   # loudness change (log scale)
+        xs.append((x - mu) / sd); fs.append(p["roll"][sl]); os_.append(p["onset"][sl])
     f = lambda a: torch.tensor(np.stack(a), dtype=torch.float32, device=dev)
     return f(xs), f(fs), f(os_)
 
-model = Transcriber(args.model).to(dev)
+model = Transcriber(args.model, width=args.width).to(dev)
 opt = torch.optim.Adam(model.parameters(), lr=args.lr)
+sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs * args.steps_per_epoch)
 scaler = torch.amp.GradScaler(enabled=dev == "cuda")
 bce = torch.nn.BCEWithLogitsLoss()
 bce_onset = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(5.0, device=dev))
@@ -58,7 +69,7 @@ bce_onset = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(5.0, device=dev))
 def predict(spec, seg=3000):
     model.eval()
     fr, on = [], []
-    x = torch.tensor((spec - mu) / sd, dtype=torch.float32, device=dev)
+    x = torch.tensor((np.asarray(spec, dtype=np.float32) - mu) / sd, dtype=torch.float32, device=dev)
     for i in range(0, len(x), seg):
         with torch.autocast(dev, enabled=dev == "cuda"):
             out = model(x[i:i + seg].unsqueeze(0))
@@ -78,7 +89,7 @@ def evaluate():
 
 Path("checkpoints").mkdir(exist_ok=True)
 Path("logs").mkdir(exist_ok=True)
-log_path = Path("logs") / f"{args.model}.csv"
+log_path = Path("logs") / f"{args.model}{args.tag}.csv"
 log_path.write_text("epoch,loss,val_frame_f1,val_note_f1,seconds\n")
 best = -1
 for ep in range(args.epochs):
@@ -91,7 +102,7 @@ for ep in range(args.epochs):
             loss = bce(out["frame"].float(), yf)
             if "onset" in out:
                 loss = loss + bce_onset(out["onset"].float(), yo)
-        scaler.scale(loss).backward(); scaler.step(opt); scaler.update()
+        scaler.scale(loss).backward(); scaler.step(opt); scaler.update(); sched.step()
         total += loss.item()
     ff, nf = evaluate()
     print(f"epoch {ep+1}: loss {total/args.steps_per_epoch:.4f}  val frame F1 {ff:.3f}  "
@@ -100,6 +111,6 @@ for ep in range(args.epochs):
         f.write(f"{ep+1},{total/args.steps_per_epoch:.5f},{ff:.4f},{nf:.4f},{time.time()-t0:.0f}\n")
     if nf > best:
         best = nf
-        torch.save({"model": model.state_dict(), "kind": args.model, "mu": mu, "sd": sd},
-                   f"checkpoints/{args.model}.pt")
+        torch.save({"model": model.state_dict(), "kind": args.model, "width": args.width, "mu": mu, "sd": sd},
+                   f"checkpoints/{args.model}{args.tag}.pt")
 print(f"best validation note F1: {best:.3f}")

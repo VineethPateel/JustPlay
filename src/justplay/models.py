@@ -21,13 +21,14 @@ def conv_block(c_in, c_out):
 
 
 class Transcriber(nn.Module):
-    def __init__(self, kind="cnn", hidden=256):
+    def __init__(self, kind="cnn", hidden=256, width=16):
         super().__init__()
         assert kind in ("cnn", "crnn", "onset")
         self.kind = kind
-        self.convs = nn.Sequential(conv_block(1, 16), conv_block(16, 32), conv_block(32, 64))
+        self.convs = nn.Sequential(conv_block(1, width), conv_block(width, 2 * width),
+                                   conv_block(2 * width, 4 * width))
         freq_out = N_MELS // 8       # 229 -> 114 -> 57 -> 28
-        self.proj = nn.Sequential(nn.Linear(64 * freq_out, hidden), nn.ReLU(), nn.Dropout(0.3))
+        self.proj = nn.Sequential(nn.Linear(4 * width * freq_out, hidden), nn.ReLU(), nn.Dropout(0.3))
         out_dim = hidden
         if kind in ("crnn", "onset"):
             self.gru = nn.GRU(hidden, hidden // 2, batch_first=True, bidirectional=True)

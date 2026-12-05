@@ -35,22 +35,40 @@ def find_pairs_csv(root: Path, csv_name="subset.csv"):
     return out
 
 
+def _save_npy(path: Path, arr):
+    tmp = Path(str(path) + ".tmp")
+    with open(tmp, "wb") as f:
+        np.save(f, arr)
+    tmp.replace(path)
+
+
 def build_cache(pairs, out_dir: Path, name="split"):
-    """Write one .npz (spec, roll, notes) per (wav, mid) pair into out_dir."""
+    """Write per-piece files into out_dir: <stem>.roll.npy, <stem>.notes.npy and
+    <stem>.spec.npy (float16). The spec file is written last and marks a piece done,
+    so an interrupted run can simply be re-run."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     if not pairs:
         raise SystemExit(f"No wav+mid pairs found for {name}")
     for wav, mid in tqdm(pairs, desc=name):
-        out = out_dir / (wav.stem + ".npz")
-        if out.exists():
+        spec_path = out_dir / f"{wav.stem}.spec.npy"
+        if spec_path.exists():
             continue
         spec = F.log_mel(F.load_audio(str(wav)))
         notes = F.midi_to_notes(str(mid))
         roll = F.notes_to_roll(notes, len(spec))
-        np.savez_compressed(out, spec=spec, roll=roll, notes=notes)
+        _save_npy(out_dir / f"{wav.stem}.roll.npy", roll)
+        _save_npy(out_dir / f"{wav.stem}.notes.npy", notes)
+        _save_npy(spec_path, spec.astype(np.float16))
 
 
 def load_split(cache_dir: Path, max_pieces=None):
-    files = sorted(Path(cache_dir).glob("*.npz"))[:max_pieces]
-    return [dict(np.load(f)) for f in files]
+    """Pieces as dicts. spec and roll are memory-mapped (read from disk on demand), so
+    hundreds of hours fit without holding them in RAM."""
+    out = []
+    for sp in sorted(Path(cache_dir).glob("*.spec.npy"))[:max_pieces]:
+        base = str(sp)[: -len(".spec.npy")]
+        out.append(dict(spec=np.load(sp, mmap_mode="r"),
+                        roll=np.load(base + ".roll.npy", mmap_mode="r"),
+                        notes=np.load(base + ".notes.npy")))
+    return out

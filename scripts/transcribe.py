@@ -17,6 +17,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("audio")
 ap.add_argument("--model", choices=["cnn", "crnn", "onset"], default="onset")
 ap.add_argument("--out", default=None)
+ap.add_argument("--tag", default="", help="checkpoint suffix, e.g. _big")
 ap.add_argument("--thr", type=float, default=0.5, help="frame threshold (use the tuned value from evaluate_test.py)")
 ap.add_argument("--onset-thr", type=float, default=0.5)
 ap.add_argument("--min-frames", type=int, default=2, help="drop notes shorter than this many 32 ms frames (removes 1-frame ghost re-triggers but keeps fast trills); 1 = keep all")
@@ -24,8 +25,8 @@ ap.add_argument("--no-normalize", action="store_true", help="skip peak-normalizi
 args = ap.parse_args()
 
 dev = "cuda" if torch.cuda.is_available() else "cpu"
-ck = torch.load(f"checkpoints/{args.model}.pt", map_location=dev, weights_only=False)
-model = Transcriber(ck["kind"]); model.load_state_dict(ck["model"]); model.to(dev).eval()
+ck = torch.load(f"checkpoints/{args.model}{args.tag}.pt", map_location=dev, weights_only=False)
+model = Transcriber(ck["kind"], width=ck.get("width", 16)); model.load_state_dict(ck["model"]); model.to(dev).eval()
 
 audio = F.load_audio(args.audio)
 if not args.no_normalize and np.abs(audio).max() > 0:
