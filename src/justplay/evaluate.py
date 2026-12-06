@@ -28,7 +28,15 @@ def frame_f1(pred: np.ndarray, true: np.ndarray) -> float:
 
 
 def note_f1(pred_roll: np.ndarray, notes: np.ndarray, window: float = 20.0) -> float:
-    """Note-level F1 with onset only (50 ms tolerance), the standard metric.
+    """Note-level F1 with onset only (50 ms tolerance), the standard metric."""
+    return note_prf(pred_roll, notes, window)[2]
+
+
+def note_prf(pred_roll: np.ndarray, notes: np.ndarray, window: float = 20.0):
+    """(precision, recall, F1) for notes: onset within 50 ms and correct pitch.
+
+    precision = share of predicted notes that were really played (low -> extra notes)
+    recall    = share of played notes that were found (low -> missed notes)
 
     Scored in `window`-second chunks (by onset time) so mir_eval never builds a huge
     ref x est table when a model predicts very many notes. Matches the unchunked
@@ -38,7 +46,7 @@ def note_f1(pred_roll: np.ndarray, notes: np.ndarray, window: float = 20.0) -> f
     ref_p = librosa_midi_to_hz(notes[:, 2])
     est_i, est_p = roll_to_notes(pred_roll)
     if len(est_i) == 0 or len(ref_i) == 0:
-        return 0.0
+        return 0.0, 0.0, 0.0
     tp = 0
     end = max(ref_i[:, 0].max(), est_i[:, 0].max()) + window
     for t0 in np.arange(0.0, end, window):
@@ -48,7 +56,7 @@ def note_f1(pred_roll: np.ndarray, notes: np.ndarray, window: float = 20.0) -> f
             tp += len(mir_eval.transcription.match_notes(
                 ref_i[rm], ref_p[rm], est_i[em], est_p[em], offset_ratio=None))
     p, r = tp / len(est_i), tp / len(ref_i)
-    return float(2 * p * r / (p + r)) if tp else 0.0
+    return float(p), float(r), (float(2 * p * r / (p + r)) if tp else 0.0)
 
 
 def decode(frame_p: np.ndarray, onset_p: np.ndarray = None, thr=0.5, onset_thr=0.5):

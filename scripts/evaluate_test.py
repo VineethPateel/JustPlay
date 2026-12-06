@@ -1,4 +1,4 @@
-"""Score every saved model on the validation and test splits and write results.md.
+"""Score every saved model on the validation and test splits and write logs/test_eval<tag>.md.
 
 Thresholds are tuned on validation ONLY, then applied unchanged to test.
 Run after training:  python scripts/evaluate_test.py
@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np, torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from justplay.dataset import load_split
-from justplay.models import Transcriber
-from justplay.evaluate import decode, frame_f1, note_f1
+from justplay.models import load_checkpoint
+from justplay.evaluate import decode, frame_f1, note_f1, note_prf
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--cache", default="cache")
@@ -24,12 +24,12 @@ test = load_split(Path(args.cache) / "test")
 
 
 def load(name):
-    ck = torch.load(f"checkpoints/{name}.pt", map_location=dev, weights_only=False)
     if name == "logreg":
+        ck = torch.load(f"checkpoints/{name}.pt", map_location=dev, weights_only=False)
         m = torch.nn.Linear(ck["mu"].shape[0], 88)
+        m.load_state_dict(ck["model"]); m.to(dev).eval()
     else:
-        m = Transcriber(ck["kind"], width=ck.get("width", 16))
-    m.load_state_dict(ck["model"]); m.to(dev).eval()
+        m, ck = load_checkpoint(f"checkpoints/{name}.pt", dev)
     return m, ck["mu"], ck["sd"]
 
 
@@ -57,9 +57,15 @@ def score(P, pieces, thr, othr):
     return float(np.mean(ff)), float(np.mean(nf))
 
 
+def precision_recall(P, pieces, thr, othr):
+    pr = [note_prf(decode(fp, op, thr, othr), p["notes"])[:2] for (fp, op), p in zip(P, pieces)]
+    return tuple(float(v) for v in np.mean(pr, axis=0))
+
+
 rows = []
 for name, label in [("logreg", "Logistic regression"), ("cnn", "CNN"),
-                    ("crnn", "CNN + GRU"), ("onset", "CNN + GRU + onset head")]:
+                    ("crnn", "CNN + GRU"), ("onset", "CNN + GRU + onset head"),
+                    ("of", "Onsets & Frames style")]:
     ckname = name if name == "logreg" else name + args.tag
     if not Path(f"checkpoints/{ckname}.pt").exists():
         print(f"skipping {ckname}: no checkpoint"); continue
@@ -70,18 +76,23 @@ for name, label in [("logreg", "Logistic regression"), ("cnn", "CNN"),
     thr, othr = 0.5, 0.5
     if not args.no_tune:
         grid = [0.3, 0.4, 0.5, 0.6, 0.7]
-        combos = itertools.product(grid, [0.4, 0.5, 0.6] if name == "onset" else [0.5])
+        combos = itertools.product(grid, [0.4, 0.5, 0.6] if name in ("onset", "of") else [0.5])
         print(f"{label}: tuning thresholds...", flush=True)
         best = max(combos, key=lambda c: score(Pv, val, *c)[1])
         thr, othr = best
     vf, vn = score(Pv, val, thr, othr)
     tf, tn = score(Pt, test, thr, othr)
-    print(f"{label}: thr={thr} onset_thr={othr}  val note F1 {vn:.3f}  TEST frame F1 {tf:.3f}  note F1 {tn:.3f}")
-    rows.append((label, thr, othr, vf, vn, tf, tn))
+    tp_, tr_ = precision_recall(Pt, test, thr, othr)
+    print(f"{label}: thr={thr} onset_thr={othr}  val note F1 {vn:.3f}  TEST frame F1 {tf:.3f}  note F1 {tn:.3f}  (precision {tp_:.3f}, recall {tr_:.3f})")
+    rows.append((label, thr, othr, vf, vn, tf, tn, tp_, tr_))
 
-lines = ["| Model | Frame thr | Onset thr | Val frame F1 | Val note F1 | Test frame F1 | Test note F1 |",
-         "|---|---|---|---|---|---|---|"]
-lines += [f"| {l} | {a} | {b if l.endswith('head') else '-'} | {c:.3f} | {d:.3f} | {e:.3f} | {f:.3f} |"
-          for l, a, b, c, d, e, f in rows]
-Path("results.md").write_text("\n".join(lines) + "\n")
+lines = ["| Model | Frame thr | Onset thr | Val frame F1 | Val note F1 | Test frame F1 | Test note F1 | Test note P | Test note R |",
+         "|---|---|---|---|---|---|---|---|---|"]
+lines += [f"| {l} | {a} | {b if 'onset' in l.lower() or 'Onsets' in l else '-'} | {c:.3f} | {d:.3f} | {e:.3f} | {f:.3f} | {g:.3f} | {h:.3f} |"
+          for l, a, b, c, d, e, f, g, h in rows]
+# Write to logs/, not results.md: results.md is the hand-curated summary.
+out = Path("logs") / f"test_eval{args.tag}.md"
+out.parent.mkdir(exist_ok=True)
+out.write_text("\n".join(lines) + "\n")
+print(f"wrote {out}")
 print("\n".join(lines))

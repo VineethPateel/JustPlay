@@ -11,12 +11,12 @@ from pathlib import Path
 import numpy as np, torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from justplay.dataset import load_split
-from justplay.models import Transcriber
+from justplay.models import build_model
 from justplay.features import notes_to_onset_roll
 from justplay.evaluate import decode, frame_f1, note_f1
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--model", choices=["cnn", "crnn", "onset"], default="cnn")
+ap.add_argument("--model", choices=["cnn", "crnn", "onset", "of"], default="cnn")
 ap.add_argument("--cache", default="cache")
 ap.add_argument("--epochs", type=int, default=10)
 ap.add_argument("--steps-per-epoch", type=int, default=500)
@@ -24,6 +24,7 @@ ap.add_argument("--batch", type=int, default=16)
 ap.add_argument("--chunk", type=int, default=200, help="frames per training example (200 = 6.4 s)")
 ap.add_argument("--lr", type=float, default=1e-3)
 ap.add_argument("--width", type=int, default=16, help="conv channels (16 = original; 32 = ~4x the compute)")
+ap.add_argument("--hidden", type=int, default=None, help="RNN/projection size (default 256; 512 for of)")
 ap.add_argument("--aug", action="store_true", help="random loudness augmentation")
 ap.add_argument("--tag", default="", help="suffix for checkpoint/log names, e.g. _big")
 ap.add_argument("--max-pieces", type=int, default=None)
@@ -58,7 +59,8 @@ def batch():
     f = lambda a: torch.tensor(np.stack(a), dtype=torch.float32, device=dev)
     return f(xs), f(fs), f(os_)
 
-model = Transcriber(args.model, width=args.width).to(dev)
+model = build_model(args.model, args.width, args.hidden).to(dev)
+print(f"{sum(p.numel() for p in model.parameters())/1e6:.1f}M parameters")
 opt = torch.optim.Adam(model.parameters(), lr=args.lr)
 sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs * args.steps_per_epoch)
 scaler = torch.amp.GradScaler(enabled=dev == "cuda")
@@ -102,7 +104,9 @@ for ep in range(args.epochs):
             loss = bce(out["frame"].float(), yf)
             if "onset" in out:
                 loss = loss + bce_onset(out["onset"].float(), yo)
-        scaler.scale(loss).backward(); scaler.step(opt); scaler.update(); sched.step()
+        scaler.scale(loss).backward()
+        scaler.unscale_(opt); torch.nn.utils.clip_grad_norm_(model.parameters(), 3.0)
+        scaler.step(opt); scaler.update(); sched.step()
         total += loss.item()
     ff, nf = evaluate()
     print(f"epoch {ep+1}: loss {total/args.steps_per_epoch:.4f}  val frame F1 {ff:.3f}  "
@@ -111,6 +115,7 @@ for ep in range(args.epochs):
         f.write(f"{ep+1},{total/args.steps_per_epoch:.5f},{ff:.4f},{nf:.4f},{time.time()-t0:.0f}\n")
     if nf > best:
         best = nf
-        torch.save({"model": model.state_dict(), "kind": args.model, "width": args.width, "mu": mu, "sd": sd},
+        torch.save({"model": model.state_dict(), "kind": args.model, "width": args.width,
+                    "hidden": args.hidden, "mu": mu, "sd": sd},
                    f"checkpoints/{args.model}{args.tag}.pt")
 print(f"best validation note F1: {best:.3f}")

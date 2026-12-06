@@ -9,13 +9,13 @@ from pathlib import Path
 import numpy as np, torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from justplay import features as F
-from justplay.models import Transcriber
+from justplay.models import load_checkpoint
 from justplay.evaluate import decode, drop_short
 from justplay.midi_out import roll_to_midi
 
 ap = argparse.ArgumentParser()
 ap.add_argument("audio")
-ap.add_argument("--model", choices=["cnn", "crnn", "onset"], default="onset")
+ap.add_argument("--model", choices=["cnn", "crnn", "onset", "of"], default="onset")
 ap.add_argument("--out", default=None)
 ap.add_argument("--tag", default="", help="checkpoint suffix, e.g. _big")
 ap.add_argument("--thr", type=float, default=0.5, help="frame threshold (use the tuned value from evaluate_test.py)")
@@ -25,8 +25,7 @@ ap.add_argument("--no-normalize", action="store_true", help="skip peak-normalizi
 args = ap.parse_args()
 
 dev = "cuda" if torch.cuda.is_available() else "cpu"
-ck = torch.load(f"checkpoints/{args.model}{args.tag}.pt", map_location=dev, weights_only=False)
-model = Transcriber(ck["kind"], width=ck.get("width", 16)); model.load_state_dict(ck["model"]); model.to(dev).eval()
+model, ck = load_checkpoint(f"checkpoints/{args.model}{args.tag}.pt", dev)
 
 audio = F.load_audio(args.audio)
 if not args.no_normalize and np.abs(audio).max() > 0:
