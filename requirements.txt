@@ -6,9 +6,14 @@ mir_eval
 soundfile
 requests
 tqdm
+pandas
+remotezip
 # torch: install separately for your GPU, e.g. RTX 50-series:
 #   python -m pip install torch --index-url https://download.pytorch.org/whl/cu128
 sounddevice
 imageio-ffmpeg
 music21
 verovio
+# recording from a USB MIDI keyboard (scripts/record_midi.py)
+mido
+python-rtmidi
