@@ -8,3 +8,6 @@ outputs/
 *.npz
 *.pt
 venv/
+cache_phone/
+recordings/
+critic/

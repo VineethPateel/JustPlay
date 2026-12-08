@@ -9,6 +9,8 @@ lines, so nothing else is required; anything you do know helps:
 --bpm       rough tempo in quarter notes per minute; keeps the tracker from locking
             onto half or double the beat (default: the tracker's choice)
 --key       e.g. C, G, Bb, 'a' for A minor (default: estimated)
+A take that starts with the recording sync cue (a lone middle C, then >= 1.5 s of silence) has
+that note dropped; --keep-cue keeps it.
 
 --no-tracker uses the older tempo follower instead (needs --bpm; --offset / --pickup /
 --fixed-tempo / --split apply only there).
@@ -16,7 +18,7 @@ lines, so nothing else is required; anything you do know helps:
 import argparse, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from justplay.notation import load_notes, quantize, build_score, render_svg, notes_to_score
+from justplay.notation import load_notes, strip_cue, quantize, build_score, render_svg, notes_to_score
 from music21 import meter
 
 ap = argparse.ArgumentParser()
@@ -31,10 +33,15 @@ ap.add_argument("--pickup", type=float, default=0, help="(no-tracker) pickup bar
 ap.add_argument("--fixed-tempo", action="store_true", help="(no-tracker) do not follow tempo changes")
 ap.add_argument("--split", type=int, default=60, help="(no-tracker) hand split pitch")
 ap.add_argument("--out", default=None)
+ap.add_argument("--keep-cue", action="store_true", help="keep a leading lone middle C followed by >= 1.5 s of silence (the recording sync cue; dropped by default)")
 ap.add_argument("--no-svg", action="store_true", help="skip the browser-viewable SVG")
 args = ap.parse_args()
 
 notes = load_notes(args.midi)
+if not args.keep_cue:
+    notes, cue = strip_cue(notes)
+    if cue:
+        print(f"  dropped the sync cue: middle C at {cue[0]:.2f} s (--keep-cue to keep it)")
 out = args.out or str(Path(args.midi).with_suffix(".musicxml"))
 title = Path(args.midi).stem
 if not args.no_tracker and Path(args.tracker).exists():

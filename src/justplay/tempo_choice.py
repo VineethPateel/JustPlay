@@ -46,7 +46,8 @@ def candidate_features(notes, time_sig, tracker):
     feats, qbpms = [], []
     for m in MULTS:
         try:
-            bt2, bq2, _ = beat_grid(notes, time_sig, est * m / beat_q, tracker=tracker, choose=False)
+            bt2, bq2, _ = beat_grid(notes, time_sig, est * m / beat_q, tracker=tracker,
+                                   choose=False, soft=False)
             f, q = _features(notes, bt2, bq2, act, FPS)
         except (ValueError, IndexError):
             f, q = [0.0] * N_FEATS, est * m

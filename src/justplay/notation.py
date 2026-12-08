@@ -17,13 +17,26 @@ from collections import defaultdict
 from fractions import Fraction
 import numpy as np
 import pretty_midi
-from music21 import stream, note, chord, meter, key, tempo, clef, pitch, metadata
+import copy
+from music21 import stream, note, chord, meter, key, tempo, clef, pitch, metadata, tie
 
 
 def load_notes(midi_path):
     pm = pretty_midi.PrettyMIDI(midi_path)
     notes = [(n.start, n.end, n.pitch) for i in pm.instruments if not i.is_drum for n in i.notes]
     return sorted(notes)
+
+
+def strip_cue(notes, pitch=60, silence=1.5, chord_tol=0.05):
+    """Drop the sync cue that starts each recorded take (scripts/record_midi.py: a firm middle C,
+    then silence): a first note of `pitch` that starts alone and is followed by at least `silence`
+    seconds with nothing playing. Returns (notes, the cue or None)."""
+    if len(notes) < 2:
+        return notes, None
+    first, rest = notes[0], notes[1:]
+    if first[2] != pitch or rest[0][0] - first[0] <= chord_tol or rest[0][0] - first[1] < silence:
+        return notes, None
+    return rest, first
 
 
 def onset_groups(notes, chord_tol=0.045):
@@ -65,7 +78,18 @@ def find_graces(groups, step, grace_frac=0.6):
         elif is_grace[i + 1] and main is not None and starts[main] - starts[i] < step \
                 and ends[i] <= starts[main] + 0.035:
             is_grace[i] = True
+    i = 0                                            # a grace figure has at most MAX_GRACES notes:
+    while i < len(groups):                           # a longer run of quick notes is written out
+        j = i
+        while j < len(groups) and is_grace[j]:
+            j += 1
+        if j - i > MAX_GRACES:
+            is_grace[i:j] = [False] * (j - i)
+        i = j + 1
     return is_grace
+
+
+MAX_GRACES = 3
 
 
 LEGATO_FRAC = 0.0        # a gap before the next note is filled only if the note was held this share of it
@@ -224,7 +248,7 @@ def assign_hands(groups, span=12, rate=0.5):
 
 
 def quantize(notes, bpm, grid=4, offset=None, legato_gap=4, follow=True, split=60, records=None,
-             beats=None, values="held+snap", staccato=0.5, hands_by="track"):
+             beats=None, values="held+snap", staccato=0.5, hands_by="track", bar_u=None):
     """Return ({hand: [(start_unit, duration_units, [pitches])]}, {hand: {start_unit: [grace pitches]}})
     in grid units (grid units per quarter note; 4 = sixteenths).
     If `records` is a list, one entry per written note is appended to it:
@@ -241,7 +265,10 @@ def quantize(notes, bpm, grid=4, offset=None, legato_gap=4, follow=True, split=6
       simple the held time rounded to the nearest simple value (no ties), cut at the next note
       held+snap  held, then a value that would need a tie becomes the nearest simple value
                  (default: best on ASAP validation, note values 0.534 -> 0.559, odd values 0.074 -> 0.006)
-    hands_by: "split" = everything at or above `split` is right hand; "track" = assign_hands"""
+    hands_by: "split" = everything at or above `split` is right hand; "track" = assign_hands
+    bar_u: bar length in grid units; if given, a note shorter than a sixteenth with no other
+           note in its staff within a bar either side is dropped (a stray note, e.g. a
+           key thump in a phone recording, alone on an otherwise empty staff)"""
     if offset is None:
         offset = notes[0][0]                     # assume the piece starts on beat 1
     hands = {"rh": defaultdict(list), "lh": defaultdict(list)}
@@ -287,6 +314,10 @@ def quantize(notes, bpm, grid=4, offset=None, legato_gap=4, follow=True, split=6
             if values == "held+snap" and ev[1] not in simple_u:  # a value that would need a tie:
                 fits = [u for u in simple_u if gap is None or u <= gap]  # nearest simple value that fits
                 ev[1] = min(fits, key=lambda u: abs(u - ev[1])) if fits else ev[1]
+        if bar_u:
+            su_all = np.array([ev[0] for ev in events])
+            events = [ev for ev in events if ev[1] >= grid / 4
+                      or (np.abs(su_all - ev[0]) <= bar_u).sum() > 1]
         out[h] = [tuple(ev) for ev in events]
         if records is not None:
             for su, du, pitches in events:
@@ -321,6 +352,10 @@ def build_score(hands, bpm, grid=4, time_sig="4/4", key_name=None, title="Transc
         for p in allp:
             tmp.append(note.Note(p))
         k = tmp.analyze("key")
+    from .beats import beat_unit
+    bar_q = meter.TimeSignature(time_sig).barDuration.quarterLength
+    last = Fraction(max((su + du for h in hands.values() for su, du, _ in h), default=grid), grid)
+    end = -(-last // bar_q) * bar_q                            # rounded up to a bar line
     sc = stream.Score()
     sc.metadata = metadata.Metadata(title=title)
     sc.metadata.composer = " "
@@ -338,13 +373,13 @@ def build_score(hands, bpm, grid=4, time_sig="4/4", key_name=None, title="Transc
             el = note.Note(ps[0]) if len(ps) == 1 else chord.Chord(ps)
             el.quarterLength = Fraction(du, grid)     # exact fractions, so triplets come out as triplets
             part.insert(Fraction(su, grid), el)
-        if not hands[name]:                      # hand not played: one rest per bar for the whole piece
-            end = Fraction(max((su + du for h in hands.values() for su, du, _ in h), default=grid), grid)
-            part.insert(0, note.Rest(quarterLength=end))
-        part.makeRests(fillGaps=True, inPlace=True, hideRests=False)   # visible rests (music21 hides them by default)
+        # both staves run to the same bar line: the end of the last note of either hand
+        part.makeRests(refStreamOrTimeRange=[0, end], fillGaps=True, inPlace=True,
+                       hideRests=False)          # visible rests (music21 hides them by default)
         part.makeNotation(inPlace=True)          # measures, ties across barlines
         if pickup:
-            make_pickup(part, meter.TimeSignature(time_sig).barDuration.quarterLength - pickup)
+            make_pickup(part, bar_q - pickup)
+        group_rests(part, beat_unit(time_sig)[0])
         sc.insert(0, part)
     return sc, k
 
@@ -370,8 +405,8 @@ def notes_to_score(notes, time_sig=None, bpm=None, key_name=None, tracker=None, 
             time_sig = estimate_time_sig(notes, tracker)
         beat_q = beat_unit(time_sig)[0]
         bt, bq, bar_q = beat_grid(notes, time_sig, bpm / beat_q if bpm else None, tracker=tracker)
-        hands, graces = quantize(notes, bpm or 100, grid, beats=(bt, bq))
-        if bpm is None and len(bt) > 1:
+        hands, graces = quantize(notes, bpm or 100, grid, beats=(bt, bq), bar_u=int(round(bar_q * grid)))
+        if len(bt) > 1:                          # the tempo the beats were found at (a hint may be off)
             bpm = round(60.0 / float(np.median(np.diff(bt))) * beat_q)
     else:
         if bpm is None:
@@ -381,29 +416,53 @@ def notes_to_score(notes, time_sig=None, bpm=None, key_name=None, tracker=None, 
         hands = {h: [(su * grid // 4, du * grid // 4, ps) for su, du, ps in ev] for h, ev in hands.items()}
         graces = {h: {su * grid // 4: v for su, v in g.items()} for h, g in graces.items()}
         bar_q = meter.TimeSignature(time_sig).barDuration.quarterLength
-    bar_u = int(round(bar_q * grid))
-    first = min([su for ev in hands.values() for su, _, _ in ev] or [0])
-    move = -(first // bar_u) * bar_u                 # whole bars, so the first note is in bar 0
-    hands = {h: [(su + move, du, ps) for su, du, ps in ev] for h, ev in hands.items()}
-    graces = {h: {su + move: v for su, v in g.items()} for h, g in graces.items()}
-    first += move
-    pickup = (bar_u - first) / grid if first > 0 else 0.0   # music starts mid-bar: a pickup bar
     if key_name is None:
         key_name = estimate_key(notes)[0]
-    score, k = build_score(hands, bpm, grid, time_sig, key_name, title, graces, pickup)
+    score, k, pickup = hands_to_score(hands, graces, bpm, grid, time_sig, bar_q, key_name, title)
     info.update(time_sig=time_sig, bpm=bpm, key=str(k), pickup=pickup,
                 rh=len(hands["rh"]), lh=len(hands["lh"]))
     return score, info
 
 
-def estimate_time_sig(notes, tracker):
-    """Beats per bar from the tracker's bar-start probabilities (beat_model.beats_per_bar);
-    compound (6/8-style) if more notes fall on thirds of a beat than on halves."""
+def hands_to_score(hands, graces, bpm, grid, time_sig, bar_q, key_name=None, title="Transcription"):
+    """quantize() output -> (music21 score, key, pickup length in quarters). Moves the
+    music by whole bars so the first note is in bar 0 (a pickup bar if it starts
+    mid-bar), and lets the last note of each staff last at least to the next beat (a
+    piece does not end on a stray 16th)."""
+    from .beats import beat_unit
+    bar_u = int(round(bar_q * grid))
+    beat_u = int(round(beat_unit(time_sig)[0] * grid))
+    first = min([su for ev in hands.values() for su, _, _ in ev] or [0])
+    move = -(first // bar_u) * bar_u                 # whole bars, so the first note is in bar 0
+    hands = {h: [(su + move, du, ps) for su, du, ps in ev] for h, ev in hands.items()}
+    graces = {h: {su + move: v for su, v in g.items()} for h, g in graces.items()}
+    first += move
+    for h, ev in hands.items():
+        if ev:
+            su, du, ps = ev[-1]
+            to_beat = -(-(su + du) // beat_u) * beat_u - su     # up to the next beat
+            simple = [u for u in (v * grid for v in SIMPLE_Q) if abs(u - round(u)) < 1e-6 and du <= u <= to_beat]
+            ev[-1] = (su, int(round(max(simple))) if simple else du, ps)   # longest plain value that fits
+    pickup = (bar_u - first) / grid if first > 0 else 0.0   # music starts mid-bar: a pickup bar
+    score, k = build_score(hands, bpm, grid, time_sig, key_name, title, graces, pickup)
+    return score, k, pickup
+
+
+def estimate_time_sig(notes, tracker, method="rule"):
+    """Time signature from the performance. "learned": meter.estimate (several cues, weights
+    fit on ASAP training pieces; names the meter right more often, 0.389 vs 0.306 on ASAP
+    validation, but its mistakes cost more: notes placed 0.291 vs 0.351, so it is not the default);
+    "rule": beats per bar from the tracker's bar-start
+    probabilities (beat_model.beats_per_bar), compound (6/8-style) if more notes fall on
+    thirds of a beat than on halves."""
     from .beat_model import activations, decode_beats_dp, beats_per_bar
     act = activations(tracker, notes)
     from .beats import DP_BIAS, DP_LAM
     span = (min(n[0] for n in notes), max(n[0] for n in notes))
     bt = decode_beats_dp(act[:, 0], bias=DP_BIAS, lam=DP_LAM, span=span)
+    if method == "learned":
+        from .meter import estimate
+        return estimate(notes, act, bt)
     if len(bt) < 4:
         return "4/4"
     n = beats_per_bar(act[:, 1], bt)
@@ -411,6 +470,61 @@ def estimate_time_sig(notes, tracker):
     pos = [p % 24 for p, g, _, _ in placed if not g]
     three, two = sum(p in (8, 16) for p in pos), sum(p == 12 for p in pos)
     return f"{3 * n}/8" if three > two else f"{n}/4"
+
+
+def split_rest(a, b, beat_q, bar_q):
+    """A rest from a to b (quarter notes from the start of a full bar) -> [(start, length)]
+    in standard grouping: each piece starts on a multiple of its own length, so no rest
+    starts off a beat and runs across the next one (a 16th rest on the 2nd 16th of a beat
+    is followed by an 8th, then a quarter); a half rest only on beat 1 or 3 of 4/4."""
+    a, b, beat_q, bar_q = (Fraction(x).limit_denominator(96) for x in (a, b, beat_q, bar_q))
+    per_bar = bar_q / beat_q
+    sizes = ([bar_q] + ([2 * beat_q] if per_bar >= 4 and per_bar % 2 == 0 else []) + [beat_q]
+             + [Fraction(1, 2) / 2 ** i for i in range(4)
+                if Fraction(1, 2) / 2 ** i < beat_q and beat_q % (Fraction(1, 2) / 2 ** i) == 0])
+    out = []
+    while a < b:
+        v = next((v for v in sizes if a % v == 0 and a + v <= b), None)
+        if v is None:                         # a tuplet position: up to the next beat (or the end)
+            v = min(b, (a // beat_q + 1) * beat_q) - a
+        out.append((a, v)); a += v
+    return out
+
+
+def group_rests(part, beat_q):
+    """Re-split every rest that is not a whole-bar rest by split_rest, and every note that
+    needs more than one written value into tied pieces the same way."""
+    for m in part.getElementsByClass(stream.Measure):
+        bar_q = m.barDuration.quarterLength
+        pad = Fraction(m.paddingLeft or 0).limit_denominator(96)
+        rests = [r for r in m.notesAndRests if r.isRest]
+        for r in rests:
+            o, L = Fraction(r.offset).limit_denominator(96), Fraction(r.quarterLength).limit_denominator(96)
+            if pad == 0 and o == 0 and L == bar_q:
+                continue
+            pieces = split_rest(o + pad, o + pad + L, beat_q, bar_q)
+            if len(pieces) == 1:
+                continue
+            m.remove(r)
+            for a, v in pieces:
+                m.insert(a - pad, note.Rest(quarterLength=v))
+        # a note whose length cannot be one written value (e.g. 5 16ths, left by a bar-line
+        # split) becomes tied plain values, split the same way as rests
+        for n in [n for n in m.notes if not n.duration.isGrace
+                  and (n.duration.type in ("complex", "inexpressible") or n.duration.dots >= 2)]:
+            o, L = Fraction(n.offset).limit_denominator(96), Fraction(n.quarterLength).limit_denominator(96)
+            pieces = split_rest(o + pad, o + pad + L, beat_q, bar_q)
+            if len(pieces) == 1:
+                continue
+            was = n.tie.type if n.tie is not None else None
+            m.remove(n)
+            for i, (a, v) in enumerate(pieces):
+                c = copy.deepcopy(n)
+                c.quarterLength = v
+                into = i > 0 or was in ("stop", "continue")
+                out = i < len(pieces) - 1 or was in ("start", "continue")
+                c.tie = tie.Tie("continue" if into and out else "start" if out else "stop") if into or out else None
+                m.insert(a - pad, c)
 
 
 def make_pickup(part, pad):

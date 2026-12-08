@@ -2,6 +2,8 @@
 
 Usage: python scripts/eval_audio_notation.py                 (validation pieces)
        python scripts/eval_audio_notation.py --split test    (once, at the end)
+       python scripts/eval_audio_notation.py --cache cache_phone/asap_audio --ckpt checkpoints/of_phone2.pt
+                                                             (phone-like audio, phone fine-tuned model)
        python scripts/eval_audio_notation.py --no-hint       (no tempo given: fully automatic tempo)
 The recording goes through the transcriber (checkpoints/of_full.pt, as in
 transcribe.py), then through the notation stage with the trained beat tracker; the
@@ -32,10 +34,11 @@ ap.add_argument("--split", default="validation")
 ap.add_argument("--tracker", default="checkpoints/beats_big.pt")
 ap.add_argument("--cache", nargs="+", default=["cache/asap_audio", "cache"],
                 help="spectrogram caches to look in (see scripts/download_asap_audio.py)")
+ap.add_argument("--ckpt", default="checkpoints/of_full.pt", help="transcription model")
 ap.add_argument("--no-hint", action="store_true", help="no tempo from the player: the tracker picks the tempo level")
 args = ap.parse_args()
 dev = "cuda" if torch.cuda.is_available() else "cpu"
-model, ck = load_checkpoint("checkpoints/of_full.pt", dev)
+model, ck = load_checkpoint(args.ckpt, dev)
 tracker = load_tracker(args.tracker, dev)
 
 

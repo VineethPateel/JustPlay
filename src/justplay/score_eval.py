@@ -166,6 +166,35 @@ def readability(events, bar_units, grid=4):
                 rests_per_bar=rests / max(len(bars), 1) / max(len(by_hand), 1))
 
 
+STRAIGHT = {3, 6, 9, 15, 18, 21}     # 32nd / 16th positions in a quarter of 24 units
+TRIPLET = {8, 16}                     # triplet-8th positions
+
+
+def shred_stats(events, grid=24):
+    """events: [(start_unit, duration_units, hand)], `grid` units per quarter ->
+    shreds: share of notes shorter than a 32nd or followed by a rest shorter than a 32nd;
+    mixed: share of (staff, quarter) beats holding both triplet and straight 16th/32nd positions."""
+    if not events:
+        return dict(shreds=0.0, mixed=0.0)
+    short = grid / 8 - 1e-9
+    by_hand = defaultdict(list)
+    for su, du, h in events:
+        by_hand[h].append((su, du))
+    shreds, kinds = 0, defaultdict(set)
+    for h, evs in by_hand.items():
+        evs.sort()
+        starts = sorted({su for su, _ in evs})
+        nxt = dict(zip(starts, starts[1:]))
+        for su, du in evs:
+            gap = nxt.get(su, None)
+            rest = (gap - (su + du)) if gap is not None else 0
+            shreds += du < short or 0 < rest < short
+            r = su % grid
+            if r in TRIPLET or r in STRAIGHT:
+                kinds[(h, su // grid)].add(r in TRIPLET)
+    return dict(shreds=shreds / len(events), mixed=sum(len(k) > 1 for k in kinds.values()) / max(len(kinds), 1))
+
+
 def score_piece(records, piece, unit0_q, bar_q, grid=4):
     """All metrics for one performance."""
     m = len(match(records, piece, unit0_q, grid, with_graces=True))   # notes on the page, graces too
@@ -222,3 +251,92 @@ def placed_local(rec, piece, bar_q, grid, our_bar0=0.0, bars=8):
         c = Counter(round(s - o, 3) for s, o in items if ok(s, o))
         good += max(c.values()) if c else 0
     return good / max(len(piece["ref"]), 1)
+
+
+def engraving_lint(score, beat_q):
+    """Engraving problems a pianist sees at once, counted on a music21 score:
+    measure_mismatch  the staves have different numbers of bars (1 or 0)
+    rest_across_beat  rests that start off a beat and run across the next beat
+    isolated_short    notes shorter than a 16th with no other note in their staff within a bar
+    odd_values        notes whose value needs two dots or cannot be written as one note
+    empty_bars        bars with nothing in them (not even a rest)
+    shreds            notes or rests shorter than a 32nd (e.g. 1/48 rests, 1/12 tuplet scraps)
+    tuplet_ties       a tuplet note tied to a non-tuplet note (or the other way round)
+    mixed_beats       beats holding both tuplet and plain values shorter than the beat"""
+    from fractions import Fraction
+    out = dict(measure_mismatch=0, rest_across_beat=0, isolated_short=0, odd_values=0, empty_bars=0,
+               shreds=0, tuplet_ties=0, mixed_beats=0)
+    counts = set()
+    fr = lambda x: Fraction(x).limit_denominator(96)
+    bq = fr(beat_q)
+    for part in score.parts:
+        ms = list(part.getElementsByClass("Measure"))
+        counts.add(len(ms))
+        onsets = []
+        for m in ms:
+            pad = fr(m.paddingLeft or 0)
+            els = list(m.recurse().notesAndRests)
+            if not els:
+                out["empty_bars"] += 1
+            beats = {}
+            for e in els:
+                o, L = fr(e.offset) + pad, fr(e.quarterLength)
+                if not e.duration.isGrace:
+                    if 0 < L < Fraction(1, 8):
+                        out["shreds"] += 1
+                    if L < bq:
+                        beats.setdefault((id(e.activeSite), o // bq), set()).add(bool(e.duration.tuplets))
+                if e.isRest:
+                    if o % bq and (o // bq + 1) * bq < o + L:
+                        out["rest_across_beat"] += 1
+                    continue
+                if e.duration.isGrace:
+                    continue
+                if e.duration.type in ("complex", "inexpressible") or e.duration.dots >= 2:
+                    out["odd_values"] += 1
+                onsets.append((float(m.offset + e.offset), float(L)))
+            out["mixed_beats"] += sum(len(k) > 1 for k in beats.values())
+        notes = [n for n in part.flatten().notes if not n.duration.isGrace]
+        by_end = {}
+        for n in notes:
+            by_end.setdefault((fr(n.offset), tuple(sorted(p.midi for p in n.pitches))), []).append(n)
+        for n in notes:
+            if n.tie is not None and n.tie.type in ("start", "continue"):
+                key = (fr(n.offset) + fr(n.quarterLength), tuple(sorted(p.midi for p in n.pitches)))
+                if any(bool(x.duration.tuplets) != bool(n.duration.tuplets) for x in by_end.get(key, [])):
+                    out["tuplet_ties"] += 1
+        bar = float(ms[0].barDuration.quarterLength) if ms else 4.0
+        t = np.array([o for o, _ in onsets])
+        for o, L in onsets:
+            if L < 0.25 and (np.abs(t - o) <= bar).sum() <= 1:
+                out["isolated_short"] += 1
+    out["measure_mismatch"] = int(len(counts) > 1)
+    return out
+
+
+def clip_piece(piece, seconds):
+    """The first `seconds` of a performance (from its first note), with the score cut to match:
+    score notes whose performed time (through the beat annotations) is in the clip."""
+    t0 = piece["notes"][0][0]
+    end = t0 + seconds
+    notes = [n for n in piece["notes"] if n[0] < end]
+    to_t = lambda q: np.interp(q, piece["score_beats"], piece["perf_beats"])
+    ref = [r for r in piece["ref"] if to_t(r[0]) < end - 0.05]
+    k = max(int(np.searchsorted(piece["perf_beats"], end)) + 2, 4)
+    pb, sb = piece["perf_beats"][:k], piece["score_beats"][:k]
+    db = piece["downbeats"][piece["downbeats"] <= sb[-1]]
+    return dict(piece, notes=[(s, min(e, end + 2.0), p) for s, e, p in notes], ref=ref,
+                perf_beats=pb, score_beats=sb, downbeats=db if len(db) else piece["downbeats"][:1])
+
+
+def garbage(records, grid=24, grace=0.10, tuplet=0.30, fine=0.20):
+    """True if the written result is unreadable: more than 10% grace notes, more than 30% of notes
+    on tuplet positions, or more than 20% on 32nd positions (signs of a wrong tempo level)."""
+    if not records:
+        return True
+    su = np.array([r[2] for r in records if not r[5]])
+    g = np.mean([r[5] for r in records])
+    if len(su) == 0:
+        return True
+    return bool(g > grace or np.mean(su % (grid // 8) != 0) > tuplet
+                or np.mean((su % (grid // 8) == 0) & (su % (grid // 4) != 0)) > fine)
