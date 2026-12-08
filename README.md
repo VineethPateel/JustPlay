@@ -29,8 +29,8 @@ python -m pip install torch --index-url https://download.pytorch.org/whl/cu128  
 
 ### Model files
 
-Put these two files in `checkpoints/` (they will be downloadable from this repository's
-GitHub **Releases** page):
+Download these two files from the [v0.1.0 release](https://github.com/VineethPateel/JustPlay/releases/tag/v0.1.0)
+and put them in `checkpoints/`:
 
 | File | What it does |
 |---|---|
