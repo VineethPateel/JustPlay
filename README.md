@@ -1,5 +1,16 @@
 # JustPlay
 
+**Demo.** ▶ [Listen: docs/demo/daffodil.mp3](docs/demo/daffodil.mp3) (26 s of "Daffodil", my own
+piece, played on a digital piano and recorded on a phone)
+
+![Sheet music produced by JustPlay for the clip above](docs/demo/daffodil_score.png)
+
+*Output of the pipeline for the clip above, unedited: default model, no hints (time signature,
+tempo and key all estimated). The rhythm notation still needs work.*
+
+`python scripts/transcribe.py docs/demo/daffodil.mp3 --out Daffodil.mid` then
+`python scripts/to_score.py Daffodil.mid`
+
 Automatic piano transcription: piano recording -> notes -> MIDI -> sheet music (MusicXML + SVG).
 
 Work in progress: the notes are usually right, the rhythm notation still needs cleanup by hand.
