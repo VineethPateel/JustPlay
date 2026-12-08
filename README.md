@@ -3,13 +3,14 @@
 **Demo.** ▶ [Listen: docs/demo/daffodil.mp3](docs/demo/daffodil.mp3) (26 s of "Daffodil", my own
 piece, played on a digital piano and recorded on a phone)
 
-![Sheet music produced by JustPlay for the clip above](docs/demo/daffodil_score.png)
+![Sheet music produced by JustPlay for Daffodil](docs/demo/daffodil_score.png)
 
-*Output of the pipeline for the clip above, unedited: default model, no hints (time signature,
-tempo and key all estimated). The rhythm notation still needs work.*
-
-`python scripts/transcribe.py docs/demo/daffodil.mp3 --out Daffodil.mid` then
-`python scripts/to_score.py Daffodil.mid`
+*The first bars of the score JustPlay wrote for the same take, from the digital piano's own MIDI
+recording (`python scripts/to_score.py take.mid`, no hints: time signature, tempo and key all
+estimated). Unedited apart from the title; made with an earlier version of the notation step, so
+the lone middle C in bar 1 is the recording's sync cue, which is now dropped automatically.
+To start from audio instead: `python scripts/transcribe.py docs/demo/daffodil.mp3`, then
+`python scripts/to_score.py docs/demo/daffodil.mid`.*
 
 Automatic piano transcription: piano recording -> notes -> MIDI -> sheet music (MusicXML + SVG).
 
