@@ -3,7 +3,7 @@
 **Demo.** ▶ [Listen: docs/demo/daffodil.mp3](docs/demo/daffodil.mp3) (26 s of "Daffodil", my own
 piece, played on a digital piano and recorded on a phone)
 
-![Sheet music produced by JustPlay for Daffodil](docs/demo/daffodil_score.png)
+![Sheet music produced by JustPlay for Daffodil](docs/demo/daffodil_first_bars.png)
 
 *The first bars of the score JustPlay wrote for the same take, from the digital piano's own MIDI
 recording (`python scripts/to_score.py take.mid`, no hints: time signature, tempo and key all
